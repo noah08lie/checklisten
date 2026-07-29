@@ -8,7 +8,7 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#2f5d3a">
-  <link rel="stylesheet" href="style.css?v=6">
+  <link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
   <div id="app">
@@ -17,6 +17,13 @@
     </header>
 
     <main id="view-home">
+      <div id="draft-banner" class="draft-banner" hidden>
+        <div id="draft-banner-text"></div>
+        <div class="draft-banner-actions">
+          <button type="button" id="draft-resume" class="primary">Weiterbearbeiten</button>
+          <button type="button" id="draft-discard">Verwerfen</button>
+        </div>
+      </div>
       <div class="actions">
         <button id="new-station" class="primary">+ Neue Stationsbegehung</button>
         <button id="new-route" class="primary">+ Neue Routenbewertung</button>
@@ -48,6 +55,7 @@
         <div id="photo-gallery" class="photo-gallery"></div>
       </section>
       <button type="button" id="save-btn" class="primary save-btn">Speichern</button>
+      <p id="draft-status" class="draft-status"></p>
     </main>
 
     <main id="view-detail" hidden>
@@ -64,6 +72,6 @@
 
   <div id="print-view"></div>
 
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>

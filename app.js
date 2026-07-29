@@ -53,6 +53,7 @@ const SCHEMAS = {
     header: [
       { key: "ort", label: "Ort/Station", type: "text" },
       { key: "datum", label: "Datum", type: "date" },
+      { key: "koordinaten", label: "Koordinaten", type: "geo" },
     ],
     sections: [
       {
@@ -153,6 +154,7 @@ const SCHEMAS = {
     header: [
       { key: "routenname", label: "Routenname", type: "text" },
       { key: "datum", label: "Datum", type: "date" },
+      { key: "koordinaten", label: "Startpunkt (Koordinaten)", type: "geo" },
     ],
     sections: [
       {
@@ -268,40 +270,55 @@ const SCHEMAS = {
 // ---------- IndexedDB ----------
 
 const DB_NAME = "checklisten-db";
+const DB_VERSION = 2;
 const STORE_NAME = "entries";
+const DRAFT_STORE = "draft";
+const DRAFT_KEY = "aktuell";
 let dbPromise = null;
 
 function openDB() {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
-      req.result.createObjectStore(STORE_NAME, { keyPath: "id" });
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME, { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains(DRAFT_STORE)) {
+        db.createObjectStore(DRAFT_STORE);
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
+    // Ohne diesen Fall wartet die App bei blockierter Versionsumstellung endlos
+    req.onblocked = () =>
+      reject(new Error("Die App ist noch in einem anderen Fenster offen. Bitte alle anderen Fenster dieser App schließen und neu laden."));
   });
   return dbPromise;
 }
 
+// Ohne onabort bleibt das Promise bei einer abgebrochenen Transaktion für immer offen
+function txDone(tx, was) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error(`${was}: Transaktion fehlgeschlagen`));
+    tx.onabort = () => reject(tx.error || new Error(`${was}: Transaktion abgebrochen`));
+  });
+}
+
 async function dbPut(entry) {
   const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put(entry);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  const tx = db.transaction(STORE_NAME, "readwrite");
+  tx.objectStore(STORE_NAME).put(entry);
+  return txDone(tx, "Eintrag speichern");
 }
 
 async function dbDelete(id) {
   const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).delete(id);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  const tx = db.transaction(STORE_NAME, "readwrite");
+  tx.objectStore(STORE_NAME).delete(id);
+  return txDone(tx, "Eintrag löschen");
 }
 
 async function dbGetAll() {
@@ -312,6 +329,30 @@ async function dbGetAll() {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+
+async function draftPut(draft) {
+  const db = await openDB();
+  const tx = db.transaction(DRAFT_STORE, "readwrite");
+  tx.objectStore(DRAFT_STORE).put(draft, DRAFT_KEY);
+  return txDone(tx, "Entwurf sichern");
+}
+
+async function draftGet() {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(DRAFT_STORE, "readonly");
+    const req = tx.objectStore(DRAFT_STORE).get(DRAFT_KEY);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function draftDelete() {
+  const db = await openDB();
+  const tx = db.transaction(DRAFT_STORE, "readwrite");
+  tx.objectStore(DRAFT_STORE).delete(DRAFT_KEY);
+  return txDone(tx, "Entwurf verwerfen");
 }
 
 // ---------- State ----------
@@ -340,6 +381,69 @@ function optionLabel(opt) {
 
 function sanitize(str) {
   return str.replace(/[^a-zA-Z0-9]/g, "_");
+}
+
+// ---------- Standorterfassung ----------
+
+const GEO_MELDUNG = {
+  "nicht-unterstuetzt": "Dieses Gerät unterstützt keine Standortbestimmung.",
+  "keine-berechtigung": "Standortzugriff ist nicht erlaubt. Bitte in den Einstellungen für diese Seite freigeben.",
+  "kein-signal": "Kein GPS-Signal. Draußen und mit freiem Himmel erneut versuchen.",
+  "zeitueberschreitung": "Standort konnte nicht rechtzeitig bestimmt werden. Bitte erneut versuchen.",
+  "kein-sicherer-kontext": "Standort geht nur über eine https-Adresse.",
+};
+
+function geoFehlerGrund(error) {
+  if (error.code === error.PERMISSION_DENIED) return "keine-berechtigung";
+  if (error.code === error.POSITION_UNAVAILABLE) return "kein-signal";
+  if (error.code === error.TIMEOUT) return "zeitueberschreitung";
+  return "kein-signal";
+}
+
+// Liefert immer ein Ergebnisobjekt, damit der Aufrufer jeden Fall behandeln muss
+function erfasseStandort() {
+  if (!window.isSecureContext) {
+    return Promise.resolve({ ok: false, grund: "kein-sicherer-kontext" });
+  }
+  if (!navigator.geolocation) {
+    return Promise.resolve({ ok: false, grund: "nicht-unterstuetzt" });
+  }
+
+  return new Promise((resolve) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) =>
+        resolve({
+          ok: true,
+          standort: {
+            lat: pos.coords.latitude,
+            lon: pos.coords.longitude,
+            genauigkeit: pos.coords.accuracy,
+            erfasstAm: Date.now(),
+          },
+        }),
+      (error) => resolve({ ok: false, grund: geoFehlerGrund(error) }),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
+    );
+  });
+}
+
+function standortText(standort) {
+  if (!standort || typeof standort.lat !== "number") return "";
+  const genauigkeit = standort.genauigkeit ? ` (±${Math.round(standort.genauigkeit)} m)` : "";
+  return `${standort.lat.toFixed(6)}, ${standort.lon.toFixed(6)}${genauigkeit}`;
+}
+
+function zeigeStandort(container, standort) {
+  const status = container.querySelector(".geo-status");
+  if (standort) {
+    container.dataset.geo = JSON.stringify(standort);
+    status.textContent = standortText(standort);
+    status.classList.remove("geo-fehler");
+  } else {
+    delete container.dataset.geo;
+    status.textContent = "Noch nicht erfasst";
+    status.classList.remove("geo-fehler");
+  }
 }
 
 function renderField(field) {
@@ -388,6 +492,42 @@ function renderField(field) {
 
       wrap.appendChild(row);
     }
+  } else if (field.type === "geo") {
+    const container = document.createElement("div");
+    container.dataset.field = field.key;
+    container.className = "geo";
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "geo-btn";
+    btn.textContent = "📍 Standort erfassen";
+
+    const status = document.createElement("div");
+    status.className = "geo-status";
+    status.textContent = "Noch nicht erfasst";
+
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      status.classList.remove("geo-fehler");
+      status.textContent = "Standort wird bestimmt...";
+
+      const ergebnis = await erfasseStandort();
+
+      if (ergebnis.ok) {
+        zeigeStandort(container, ergebnis.standort);
+        btn.textContent = "📍 Erneut erfassen";
+        scheduleDraftSave();
+      } else {
+        status.textContent = GEO_MELDUNG[ergebnis.grund];
+        status.classList.add("geo-fehler");
+      }
+
+      btn.disabled = false;
+    });
+
+    container.appendChild(btn);
+    container.appendChild(status);
+    wrap.appendChild(container);
   } else if (field.type === "stationlist") {
     const container = document.createElement("div");
     container.dataset.field = field.key;
@@ -474,6 +614,15 @@ function populateForm(schema, values) {
       continue;
     }
 
+    if (field.type === "geo") {
+      const container = form.querySelector(`[data-field="${field.key}"]`);
+      if (value) {
+        zeigeStandort(container, value);
+        container.querySelector(".geo-btn").textContent = "📍 Erneut erfassen";
+      }
+      continue;
+    }
+
     if (value === undefined) continue;
 
     if (field.type === "text" || field.type === "date") {
@@ -521,6 +670,9 @@ function serializeForm(schema) {
         if (input.value.trim()) notes[input.dataset.noteOption] = input.value.trim();
       });
       result[field.key] = { selected, notes };
+    } else if (field.type === "geo") {
+      const container = form.querySelector(`[data-field="${field.key}"]`);
+      result[field.key] = container.dataset.geo ? JSON.parse(container.dataset.geo) : null;
     } else if (field.type === "stationlist") {
       const container = form.querySelector(`[data-field="${field.key}"]`);
       const inputs = container.querySelectorAll("input");
@@ -550,6 +702,7 @@ function renderPhotoGallery() {
     removeBtn.addEventListener("click", () => {
       currentPhotos = currentPhotos.filter((p) => p.id !== photo.id);
       renderPhotoGallery();
+      scheduleDraftSave();
     });
     thumb.appendChild(removeBtn);
 
@@ -597,6 +750,7 @@ document.getElementById("photo-input").addEventListener("change", async (e) => {
     currentPhotos.push({ id: generateId(), blob, name: file.name });
   }
   renderPhotoGallery();
+  scheduleDraftSave();
 });
 
 // ---------- Export / Import ----------
@@ -691,6 +845,11 @@ function findField(schema, key) {
   return [...schema.header, ...schema.sections.flatMap((s) => s.fields)].find((f) => f.key === key);
 }
 
+// Kopffelder, die nicht schon in Titel und Datumszeile stecken
+function extraHeaderFields(schema) {
+  return schema.header.filter((f) => f.key !== schema.titleField && f.key !== "datum");
+}
+
 const REPORT_SUMMARY = {
   station: { eignung: "eignung_station", themen: "themen", barrierefrei: "eignung_mobil" },
   route: { eignung: "gesamteinschaetzung_route", themen: "themenmix", barrierefrei: "barrierefreiheit_route" },
@@ -774,6 +933,15 @@ async function buildReportHtml(entries) {
   for (const [i, entry] of entries.entries()) {
     const schema = SCHEMAS[entry.type];
 
+    const kopf = extraHeaderFields(schema)
+      .map((field) => ({ field, text: fieldValueText(field, entry.values[field.key]) }))
+      .filter((item) => item.text)
+      .map(
+        ({ field, text }) =>
+          `<div class="f"><span class="l">${htmlEscape(field.label)}:</span> <span class="v">${htmlEscape(text)}</span></div>`
+      )
+      .join("\n");
+
     const sections = schema.sections
       .map((section) => {
         const fields = section.fields
@@ -802,6 +970,7 @@ async function buildReportHtml(entries) {
     blocks.push(`<div class="entry" id="eintrag-${i}">
       <h2>${htmlEscape(entry.title || "(ohne Namen)")}</h2>
       <p class="meta">${htmlEscape(schema.label)} &middot; ${htmlEscape(entry.values.datum || "ohne Datum")}</p>
+      ${kopf}
       ${sections}
       ${fotos}
       <a class="top" href="#uebersicht">&uarr; Zur Übersicht</a>
@@ -909,6 +1078,26 @@ function renderPrintEntry(entry) {
   meta.className = "print-meta";
   meta.textContent = `${schema.label} · ${entry.values.datum || "ohne Datum"}`;
   article.appendChild(meta);
+
+  for (const field of extraHeaderFields(schema)) {
+    const text = fieldValueText(field, entry.values[field.key]);
+    if (!text) continue;
+
+    const fieldEl = document.createElement("div");
+    fieldEl.className = "print-field";
+
+    const labelEl = document.createElement("span");
+    labelEl.className = "label";
+    labelEl.textContent = `${field.label}: `;
+    fieldEl.appendChild(labelEl);
+
+    const valueEl = document.createElement("span");
+    valueEl.className = "value";
+    valueEl.textContent = text;
+    fieldEl.appendChild(valueEl);
+
+    article.appendChild(fieldEl);
+  }
 
   for (const section of schema.sections) {
     const fields = section.fields
@@ -1078,14 +1267,20 @@ function openForm(type, entry) {
   document.getElementById("form-title").textContent = schema.label;
   renderForm(schema, currentEntry.values);
   renderPhotoGallery();
+  setDraftStatus("");
   showView("form");
 }
 
 document.getElementById("new-station").addEventListener("click", () => openForm("station"));
 document.getElementById("new-route").addEventListener("click", () => openForm("route"));
-document.getElementById("back-btn").addEventListener("click", () => {
+
+document.getElementById("back-btn").addEventListener("click", async () => {
+  // Entwurf bleibt erhalten, damit "Zurück" keine Eingaben vernichtet
+  clearTimeout(draftTimer);
+  await saveDraft();
   showView("home");
   refreshList();
+  updateDraftBanner();
 });
 
 document.getElementById("save-btn").addEventListener("click", async () => {
@@ -1098,8 +1293,118 @@ document.getElementById("save-btn").addEventListener("click", async () => {
   currentEntry.updatedAt = Date.now();
 
   await dbPut(currentEntry);
+  clearTimeout(draftTimer);
+  await draftDelete();
   showView("home");
   refreshList();
+  updateDraftBanner();
+});
+
+// ---------- Entwurf laufend sichern ----------
+
+let draftTimer = null;
+
+function setDraftStatus(text) {
+  document.getElementById("draft-status").textContent = text;
+}
+
+// Ein leeres Formular soll keinen Entwurf hinterlassen
+function draftHasContent(values, photos) {
+  if (photos.length) return true;
+
+  return Object.values(values).some((value) => {
+    if (value === null || value === undefined) return false;
+    if (typeof value === "string") return value.trim() !== "";
+    if (Array.isArray(value)) return value.length > 0;
+    if (typeof value === "object") {
+      if (Array.isArray(value.selected)) {
+        return value.selected.length > 0 || Object.keys(value.notes || {}).length > 0;
+      }
+      return true;
+    }
+    return false;
+  });
+}
+
+async function saveDraft() {
+  if (!currentEntry || views.form.hidden) return;
+
+  const values = serializeForm(SCHEMAS[currentEntry.type]);
+
+  if (!draftHasContent(values, currentPhotos)) {
+    await draftDelete();
+    setDraftStatus("");
+    return;
+  }
+
+  await draftPut({
+    entryId: currentEntry.id,
+    type: currentEntry.type,
+    values,
+    photos: currentPhotos,
+    createdAt: currentEntry.createdAt,
+    gespeichertAm: Date.now(),
+  });
+
+  const uhr = new Date().toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  setDraftStatus(`Entwurf automatisch gesichert (${uhr})`);
+}
+
+function scheduleDraftSave() {
+  if (!currentEntry || views.form.hidden) return;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(saveDraft, 800);
+}
+
+const formEl = document.getElementById("checklist-form");
+formEl.addEventListener("input", scheduleDraftSave);
+formEl.addEventListener("change", scheduleDraftSave);
+
+// Hinweisbalken statt Dialog: es wird nichts gelöscht, solange nicht ausdrücklich verworfen wird
+async function updateDraftBanner() {
+  const banner = document.getElementById("draft-banner");
+  const draft = await draftGet();
+
+  if (!draft) {
+    banner.hidden = true;
+    return;
+  }
+
+  const schema = SCHEMAS[draft.type];
+  const titel = draft.values[schema.titleField] || "ohne Namen";
+  const uhr = new Date(draft.gespeichertAm).toLocaleString("de-DE");
+  const fotos = draft.photos.length ? `, ${draft.photos.length} Foto(s)` : "";
+
+  document.getElementById(
+    "draft-banner-text"
+  ).textContent = `Nicht gespeicherter Entwurf: ${schema.label} "${titel}"${fotos}. Zuletzt gesichert ${uhr}.`;
+  banner.hidden = false;
+}
+
+document.getElementById("draft-resume").addEventListener("click", async () => {
+  const draft = await draftGet();
+  if (!draft) {
+    updateDraftBanner();
+    return;
+  }
+
+  const schema = SCHEMAS[draft.type];
+  openForm(draft.type, {
+    id: draft.entryId,
+    type: draft.type,
+    title: draft.values[schema.titleField] || "",
+    values: draft.values,
+    photos: draft.photos,
+    createdAt: draft.createdAt,
+    updatedAt: Date.now(),
+  });
+  setDraftStatus("Entwurf wiederhergestellt");
+});
+
+document.getElementById("draft-discard").addEventListener("click", async () => {
+  if (!confirm("Diesen Entwurf endgültig verwerfen?")) return;
+  await draftDelete();
+  updateDraftBanner();
 });
 
 // ---------- Detail view ----------
@@ -1115,6 +1420,9 @@ function fieldValueText(field, value) {
   }
   if (field.type === "stationlist") {
     return value.map((s, i) => `${i + 1}. ${s}`).join("\n");
+  }
+  if (field.type === "geo") {
+    return standortText(value);
   }
   return value;
 }
@@ -1220,4 +1528,8 @@ document.getElementById("delete-btn").addEventListener("click", async () => {
 
 // ---------- Init ----------
 
-refreshList();
+refreshList()
+  .then(updateDraftBanner)
+  .catch((err) => {
+    alert(`Die Checklisten konnten nicht geladen werden.\n\n${err.message}`);
+  });

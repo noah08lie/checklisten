@@ -48,6 +48,29 @@ button.danger {
   color: #fff;
 }
 
+.draft-banner {
+  background: #fff8e1;
+  border: 1px solid #e6c86a;
+  border-radius: 10px;
+  padding: 0.8rem;
+  margin-bottom: 1rem;
+}
+
+.draft-banner-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+
+.draft-banner-actions button {
+  flex: 1;
+}
+
+.draft-banner-actions button:not(.primary) {
+  background: #e4e6eb;
+  color: #1c1e21;
+}
+
 .actions {
   display: flex;
   flex-direction: column;
@@ -261,6 +284,30 @@ fieldset {
 
 .add-station-btn {
   background: #e4e6eb;
+}
+
+.geo-btn {
+  background: #e4e6eb;
+  color: #1c1e21;
+  width: 100%;
+}
+
+.geo-status {
+  margin-top: 0.4rem;
+  font-size: 0.9rem;
+  color: #65676b;
+}
+
+.geo-status.geo-fehler {
+  color: #b3261e;
+}
+
+.draft-status {
+  text-align: center;
+  font-size: 0.85rem;
+  color: #65676b;
+  margin: 0.6rem 0 0 0;
+  min-height: 1.2em;
 }
 
 .photos-section {
