@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>Begehungs-Checklisten</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#2f5d3a">
+  <link rel="stylesheet" href="style.css?v=5">
+</head>
+<body>
+  <div id="app">
+    <header>
+      <h1>Begehungs-Checklisten</h1>
+    </header>
+
+    <main id="view-home">
+      <div class="actions">
+        <button id="new-station" class="primary">+ Neue Stationsbegehung</button>
+        <button id="new-route" class="primary">+ Neue Routenbewertung</button>
+      </div>
+      <div class="filter" id="filter-bar">
+        <button data-filter="all" class="filter-btn active">Alle</button>
+        <button data-filter="station" class="filter-btn">Stationen</button>
+        <button data-filter="route" class="filter-btn">Routen</button>
+      </div>
+      <div class="sync-actions">
+        <button id="export-btn">⬇️ Exportieren</button>
+        <input type="file" id="import-input" accept="application/json" hidden>
+        <button id="import-btn">⬆️ Importieren</button>
+        <button id="print-btn">🖨️ PDF</button>
+        <button id="csv-btn">📊 Tabelle</button>
+      </div>
+      <ul id="entry-list"></ul>
+    </main>
+
+    <main id="view-form" hidden>
+      <button type="button" class="back-btn" id="back-btn">&larr; Zurück</button>
+      <h2 id="form-title"></h2>
+      <form id="checklist-form"></form>
+      <section class="photos-section">
+        <h3>Fotos</h3>
+        <input type="file" id="photo-input" accept="image/*" capture="environment" multiple hidden>
+        <button type="button" id="add-photo-btn">📷 Foto hinzufügen</button>
+        <div id="photo-gallery" class="photo-gallery"></div>
+      </section>
+      <button type="button" id="save-btn" class="primary save-btn">Speichern</button>
+    </main>
+
+    <main id="view-detail" hidden>
+      <button type="button" class="back-btn" id="detail-back-btn">&larr; Zurück</button>
+      <div id="detail-content"></div>
+      <div class="detail-actions">
+        <button type="button" id="edit-btn" class="primary">Bearbeiten</button>
+        <button type="button" id="delete-btn" class="danger">Löschen</button>
+      </div>
+    </main>
+  </div>
+
+  <div id="print-view"></div>
+
+  <script src="app.js?v=5"></script>
+</body>
+</html>
