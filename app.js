@@ -628,8 +628,19 @@ function dateStamp() {
   return new Date().toISOString().slice(0, 10);
 }
 
-async function exportAll() {
-  const entries = await dbGetAll();
+function slug(text) {
+  const cleaned = (text || "")
+    .toLowerCase()
+    .replace(/ä/g, "ae")
+    .replace(/ö/g, "oe")
+    .replace(/ü/g, "ue")
+    .replace(/ß/g, "ss")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned || "ohne-namen";
+}
+
+async function exportEntriesAsJson(entries, filename) {
   const exportEntries = [];
   for (const entry of entries) {
     const photos = [];
@@ -640,7 +651,7 @@ async function exportAll() {
   }
 
   const json = JSON.stringify({ exportedAt: Date.now(), entries: exportEntries });
-  downloadBlob(new Blob([json], { type: "application/json" }), `checklisten-export-${dateStamp()}.json`);
+  downloadBlob(new Blob([json], { type: "application/json" }), filename);
 }
 
 async function importFile(file) {
@@ -656,7 +667,9 @@ async function importFile(file) {
   refreshList();
 }
 
-document.getElementById("export-btn").addEventListener("click", exportAll);
+document.getElementById("export-btn").addEventListener("click", async () => {
+  exportEntriesAsJson(await dbGetAll(), `checklisten-export-${dateStamp()}.json`);
+});
 
 document.getElementById("import-btn").addEventListener("click", () => {
   document.getElementById("import-input").click();
@@ -667,6 +680,171 @@ document.getElementById("import-input").addEventListener("change", (e) => {
   if (file) importFile(file);
   e.target.value = "";
 });
+
+// ---------- HTML-Bericht (Übersichtstabelle + alle Orte mit Fotos in einer Datei) ----------
+
+function htmlEscape(text) {
+  return String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+function findField(schema, key) {
+  return [...schema.header, ...schema.sections.flatMap((s) => s.fields)].find((f) => f.key === key);
+}
+
+const REPORT_SUMMARY = {
+  station: { eignung: "eignung_station", themen: "themen", barrierefrei: "eignung_mobil" },
+  route: { eignung: "gesamteinschaetzung_route", themen: "themenmix", barrierefrei: "barrierefreiheit_route" },
+};
+
+function summaryValue(entry, name) {
+  const schema = SCHEMAS[entry.type];
+  const key = REPORT_SUMMARY[entry.type][name];
+  const field = findField(schema, key);
+  return field ? fieldValueText(field, entry.values[key]) : "";
+}
+
+const REPORT_STYLE = `
+  * { box-sizing: border-box }
+  body { margin:0; padding:24px; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+         background:#f4f5f7; color:#1c1e21; line-height:1.45 }
+  .wrap { max-width:1000px; margin:0 auto }
+  h1 { font-size:1.5rem; margin:0 0 .2rem }
+  .sub { color:#65676b; font-size:.9rem; margin:0 0 1.5rem }
+  table { width:100%; border-collapse:collapse; background:#fff; border-radius:10px; overflow:hidden;
+          box-shadow:0 1px 3px rgba(0,0,0,.1); margin-bottom:2rem; font-size:.9rem }
+  th, td { text-align:left; padding:.6rem .7rem; border-bottom:1px solid #e4e6eb; vertical-align:top }
+  th { background:#2f5d3a; color:#fff; cursor:pointer; user-select:none; white-space:nowrap; position:relative }
+  th:hover { background:#3a7047 }
+  th::after { content:" \\2195"; opacity:.5 }
+  th[data-dir=asc]::after { content:" \\2191"; opacity:1 }
+  th[data-dir=desc]::after { content:" \\2193"; opacity:1 }
+  tbody tr:last-child td { border-bottom:none }
+  td a { color:#2f5d3a; font-weight:600; text-decoration:none }
+  td a:hover { text-decoration:underline }
+  .entry { background:#fff; border-radius:10px; padding:1rem 1.2rem; margin-bottom:1rem;
+           box-shadow:0 1px 3px rgba(0,0,0,.1); scroll-margin-top:12px }
+  .entry h2 { font-size:1.2rem; margin:0 0 .1rem }
+  .entry .meta { color:#65676b; font-size:.85rem; margin:0 0 1rem }
+  .sec { margin-bottom:1rem }
+  .sec h3 { font-size:.95rem; margin:0 0 .4rem; border-bottom:2px solid #2f5d3a; padding-bottom:.2rem }
+  .f { margin-bottom:.3rem; font-size:.9rem }
+  .f .l { font-weight:600 }
+  .f .v { white-space:pre-wrap }
+  .fotos { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:.6rem; margin-top:.5rem }
+  .fotos img { width:100%; border-radius:8px; display:block }
+  .top { display:inline-block; margin-top:.4rem; font-size:.85rem; color:#65676b; text-decoration:none }
+  @media (max-width:600px) { body{padding:12px} th,td{padding:.45rem .5rem; font-size:.8rem} }
+`;
+
+const REPORT_SCRIPT = `
+  document.querySelectorAll("th").forEach((th) => {
+    th.addEventListener("click", () => {
+      const table = th.closest("table");
+      const tbody = table.querySelector("tbody");
+      const col = th.cellIndex;
+      const asc = th.dataset.dir !== "asc";
+      table.querySelectorAll("th").forEach((o) => o.removeAttribute("data-dir"));
+      th.dataset.dir = asc ? "asc" : "desc";
+      const rows = [...tbody.rows].sort((a, b) =>
+        a.cells[col].innerText.trim().localeCompare(b.cells[col].innerText.trim(), "de", { numeric: true })
+      );
+      if (!asc) rows.reverse();
+      rows.forEach((r) => tbody.appendChild(r));
+    });
+  });
+`;
+
+async function buildReportHtml(entries) {
+  const rows = entries
+    .map((entry, i) => {
+      const schema = SCHEMAS[entry.type];
+      return `<tr>
+      <td><a href="#eintrag-${i}">${htmlEscape(entry.title || "(ohne Namen)")}</a></td>
+      <td>${htmlEscape(schema.label)}</td>
+      <td>${htmlEscape(entry.values.datum || "")}</td>
+      <td>${htmlEscape(summaryValue(entry, "eignung"))}</td>
+      <td>${htmlEscape(summaryValue(entry, "themen"))}</td>
+      <td>${htmlEscape(summaryValue(entry, "barrierefrei"))}</td>
+      <td>${entry.photos.length}</td>
+    </tr>`;
+    })
+    .join("\n");
+
+  const blocks = [];
+  for (const [i, entry] of entries.entries()) {
+    const schema = SCHEMAS[entry.type];
+
+    const sections = schema.sections
+      .map((section) => {
+        const fields = section.fields
+          .map((field) => ({ field, text: fieldValueText(field, entry.values[field.key]) }))
+          .filter((item) => item.text);
+        if (!fields.length) return "";
+        const list = fields
+          .map(
+            ({ field, text }) =>
+              `<div class="f"><span class="l">${htmlEscape(field.label)}:</span> <span class="v">${htmlEscape(text)}</span></div>`
+          )
+          .join("\n");
+        return `<div class="sec"><h3>${htmlEscape(section.title)}</h3>${list}</div>`;
+      })
+      .join("\n");
+
+    let fotos = "";
+    if (entry.photos.length) {
+      const imgs = [];
+      for (const photo of entry.photos) {
+        imgs.push(`<img src="${await blobToDataURL(photo.blob)}" alt="">`);
+      }
+      fotos = `<div class="sec"><h3>Fotos</h3><div class="fotos">${imgs.join("")}</div></div>`;
+    }
+
+    blocks.push(`<div class="entry" id="eintrag-${i}">
+      <h2>${htmlEscape(entry.title || "(ohne Namen)")}</h2>
+      <p class="meta">${htmlEscape(schema.label)} &middot; ${htmlEscape(entry.values.datum || "ohne Datum")}</p>
+      ${sections}
+      ${fotos}
+      <a class="top" href="#uebersicht">&uarr; Zur Übersicht</a>
+    </div>`);
+  }
+
+  const stamp = new Date().toLocaleDateString("de-DE");
+  return `<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Begehungsbericht ${htmlEscape(stamp)}</title>
+<style>${REPORT_STYLE}</style>
+</head>
+<body>
+<div class="wrap">
+<h1 id="uebersicht">Begehungsbericht</h1>
+<p class="sub">${entries.length} Eintr&auml;ge &middot; erstellt am ${htmlEscape(stamp)} &middot; Spalten&uuml;berschrift anklicken zum Sortieren</p>
+<table>
+<thead><tr><th>Ort / Route</th><th>Typ</th><th>Datum</th><th>Eignung</th><th>Themen</th><th>Barrierefreiheit</th><th>Fotos</th></tr></thead>
+<tbody>
+${rows}
+</tbody>
+</table>
+${blocks.join("\n")}
+</div>
+<script>${REPORT_SCRIPT}</script>
+</body>
+</html>`;
+}
+
+async function exportReport() {
+  const entries = await getFilteredEntries();
+  if (!entries.length) {
+    alert("Keine Checklisten für den Bericht vorhanden.");
+    return;
+  }
+  const html = await buildReportHtml(entries);
+  downloadBlob(new Blob([html], { type: "text/html;charset=utf-8" }), `checklisten-bericht-${dateStamp()}.html`);
+}
+
+document.getElementById("report-btn").addEventListener("click", exportReport);
 
 // ---------- Tabellenausgabe (eine Zeile pro Eintrag, zum Vergleichen) ----------
 
@@ -802,8 +980,7 @@ function waitForImages(container) {
   );
 }
 
-async function printEntries() {
-  const entries = await getFilteredEntries();
+async function printEntries(entries) {
   if (!entries.length) {
     alert("Keine Checklisten zum Drucken vorhanden.");
     return;
@@ -819,7 +996,9 @@ async function printEntries() {
   window.print();
 }
 
-document.getElementById("print-btn").addEventListener("click", printEntries);
+document.getElementById("print-btn").addEventListener("click", async () => {
+  printEntries(await getFilteredEntries());
+});
 
 // ---------- Entry list (home) ----------
 
@@ -1017,6 +1196,15 @@ function openDetail(entry) {
 document.getElementById("detail-back-btn").addEventListener("click", () => {
   showView("home");
   refreshList();
+});
+
+document.getElementById("detail-print-btn").addEventListener("click", () => {
+  printEntries([currentEntry]);
+});
+
+document.getElementById("detail-export-btn").addEventListener("click", () => {
+  const name = `checkliste-${slug(currentEntry.title)}-${dateStamp()}.json`;
+  exportEntriesAsJson([currentEntry], name);
 });
 
 document.getElementById("edit-btn").addEventListener("click", () => {
