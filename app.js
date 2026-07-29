@@ -1,7 +1,33 @@
 // ---------- Offline / PWA ----------
 
+// Neue Version übernimmt erst nach einem Neuladen. Ohne das läuft die
+// angezeigte Seite mit dem alten Code weiter, obwohl der neue schon bereitliegt.
+let neueVersionWartet = false;
+
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("service-worker.js");
+  const hatteController = !!navigator.serviceWorker.controller;
+  let ladeGerade = false;
+
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    // Bei der Erstinstallation gibt es keinen alten Stand, der ersetzt werden müsste
+    if (!hatteController || ladeGerade) return;
+
+    if (document.getElementById("view-form").hidden) {
+      ladeGerade = true;
+      location.reload();
+    } else {
+      // Mitten im Ausfüllen nicht neu laden, sondern beim Verlassen des Formulars
+      neueVersionWartet = true;
+    }
+  });
+
+  navigator.serviceWorker
+    // updateViaCache: none, damit der Browser das Worker-Skript nicht aus seinem eigenen Cache bedient
+    .register("service-worker.js", { updateViaCache: "none" })
+    .then((registration) => registration.update())
+    .catch((err) => {
+      console.warn("Offline-Cache nicht verfügbar, App läuft ohne ihn:", err.message);
+    });
 }
 
 function generateId() {
@@ -371,6 +397,12 @@ const views = {
 
 function showView(name) {
   for (const key in views) views[key].hidden = key !== name;
+
+  // Aufgeschobenes Update nachholen, sobald das Formular verlassen wurde
+  if (name === "home" && neueVersionWartet) {
+    neueVersionWartet = false;
+    location.reload();
+  }
 }
 
 // ---------- Form rendering ----------
@@ -1533,3 +1565,4 @@ refreshList()
   .catch((err) => {
     alert(`Die Checklisten konnten nicht geladen werden.\n\n${err.message}`);
   });
+
