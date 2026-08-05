@@ -133,6 +133,15 @@ const SCHEMAS = {
           },
           { key: "anzahl_parkplaetze", label: "Anzahl Parkplätze (falls bekannt)", type: "text" },
           {
+            key: "zugaenglichkeit", label: "Zugänglichkeit", type: "checkbox",
+            options: ["Frei zugänglich, jederzeit", "Nur zu Öffnungszeiten", "Saisonal eingeschränkt", "Unklar"],
+          },
+          { key: "oeffnungszeiten", label: "Öffnungszeiten (falls vorhanden)", type: "textarea" },
+          {
+            key: "eintritt", label: "Eintritt", type: "checkbox",
+            options: ["Kostenlos", { label: "Kostenpflichtig", note: true, noteLabel: "Preis" }, "Unklar"],
+          },
+          {
             key: "toiletten", label: "Toiletten in der Nähe", type: "checkbox",
             options: [{ label: "Ja", note: true, noteLabel: "Entfernung" }, "Nein"],
           },
