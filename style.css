@@ -589,3 +589,10 @@ fieldset {
   font: inherit;
   background: #fff;
 }
+
+.version-hinweis {
+  text-align: center;
+  font-size: 0.8rem;
+  color: #9aa0a6;
+  margin: 1.5rem 0 0 0;
+}

@@ -1,3 +1,11 @@
+// ---------- Version ----------
+
+// Aus der Adresse des eigenen Skripts (app.js?v=17), damit die Nummer nicht
+// an einer zweiten Stelle gepflegt werden muss
+const APP_VERSION = document.currentScript
+  ? new URL(document.currentScript.src).searchParams.get("v") || "unbekannt"
+  : "unbekannt";
+
 // ---------- Offline / PWA ----------
 
 // Neue Version übernimmt erst nach einem Neuladen. Ohne das läuft die
@@ -1808,6 +1816,8 @@ function speicherFehlerText(err) {
     `Technische Meldung: ${err.message}`
   );
 }
+
+document.getElementById("version-hinweis").textContent = `Version ${APP_VERSION}`;
 
 refreshList()
   .then(updateDraftBanner)
