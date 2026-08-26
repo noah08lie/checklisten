@@ -395,6 +395,11 @@ async function draftDelete() {
 let currentEntry = null;
 let currentPhotos = [];
 let currentFilter = "all";
+// Erfasste Stationen zur Auswahl in der Routenbewertung, aktuell gehalten von refreshList
+let stationsCache = [];
+// Freie Auswahl einzelner Einträge für Ausgabe und Export
+let auswahlModus = false;
+let ausgewaehlteIds = new Set();
 
 // ---------- View switching ----------
 
@@ -586,22 +591,73 @@ function renderField(field) {
   return wrap;
 }
 
+// Früher wurden Stationen als reine Zeichenkette gespeichert
+function normalizeStation(value) {
+  if (typeof value === "string") return { id: null, name: value };
+  return { id: value.id || null, name: value.name || "" };
+}
+
+const FREITEXT = "__freitext";
+
 function addStationRow(container, value) {
+  const station = value ? normalizeStation(value) : { id: null, name: "" };
   const row = document.createElement("div");
   row.className = "station-row";
 
+  const select = document.createElement("select");
+  select.innerHTML = "";
+
+  const leer = document.createElement("option");
+  leer.value = "";
+  leer.textContent = `Station ${container.children.length + 1} wählen`;
+  select.appendChild(leer);
+
+  for (const s of stationsCache) {
+    const opt = document.createElement("option");
+    opt.value = s.id;
+    opt.textContent = s.title;
+    select.appendChild(opt);
+  }
+
+  const freitext = document.createElement("option");
+  freitext.value = FREITEXT;
+  freitext.textContent = "Anderer Ort (Text eingeben)";
+  select.appendChild(freitext);
+
   const input = document.createElement("input");
   input.type = "text";
-  input.placeholder = `Station ${container.children.length + 1}`;
-  input.value = value || "";
-  row.appendChild(input);
+  input.placeholder = "Name des Ortes";
+  input.value = station.name;
+
+  // Verknüpfte Station, die es nicht mehr gibt, als Freitext weiterführen
+  const bekannt = station.id && stationsCache.some((s) => s.id === station.id);
+  if (bekannt) {
+    select.value = station.id;
+  } else if (station.name) {
+    select.value = FREITEXT;
+  }
+
+  const zeigeFreitext = () => {
+    input.hidden = select.value !== FREITEXT;
+  };
+  zeigeFreitext();
+  select.addEventListener("change", zeigeFreitext);
 
   const removeBtn = document.createElement("button");
   removeBtn.type = "button";
   removeBtn.textContent = "✕";
-  removeBtn.addEventListener("click", () => row.remove());
-  row.appendChild(removeBtn);
+  removeBtn.addEventListener("click", () => {
+    row.remove();
+    scheduleDraftSave();
+  });
 
+  const felder = document.createElement("div");
+  felder.className = "station-fields";
+  felder.appendChild(select);
+  felder.appendChild(input);
+
+  row.appendChild(felder);
+  row.appendChild(removeBtn);
   container.appendChild(row);
 }
 
@@ -716,8 +772,21 @@ function serializeForm(schema) {
       result[field.key] = container.dataset.geo ? JSON.parse(container.dataset.geo) : null;
     } else if (field.type === "stationlist") {
       const container = form.querySelector(`[data-field="${field.key}"]`);
-      const inputs = container.querySelectorAll("input");
-      result[field.key] = [...inputs].map((i) => i.value.trim()).filter(Boolean);
+      result[field.key] = [...container.querySelectorAll(".station-row")]
+        .map((row) => {
+          const auswahl = row.querySelector("select").value;
+
+          if (auswahl === FREITEXT) {
+            const name = row.querySelector("input").value.trim();
+            return name ? { id: null, name } : null;
+          }
+          if (!auswahl) return null;
+
+          const station = stationsCache.find((s) => s.id === auswahl);
+          // Name mitspeichern, damit die Route lesbar bleibt, falls die Station später gelöscht wird
+          return { id: auswahl, name: station ? station.title : "" };
+        })
+        .filter(Boolean);
     }
   }
 
@@ -1044,8 +1113,7 @@ ${blocks.join("\n")}
 </html>`;
 }
 
-async function exportReport() {
-  const entries = await getFilteredEntries();
+async function exportReport(entries) {
   if (!entries.length) {
     alert("Keine Checklisten für den Bericht vorhanden.");
     return;
@@ -1054,7 +1122,9 @@ async function exportReport() {
   downloadBlob(new Blob([html], { type: "text/html;charset=utf-8" }), `checklisten-bericht-${dateStamp()}.html`);
 }
 
-document.getElementById("report-btn").addEventListener("click", exportReport);
+document.getElementById("report-btn").addEventListener("click", async () => {
+  exportReport(await getFilteredEntries());
+});
 
 // ---------- Tabellenausgabe (eine Zeile pro Eintrag, zum Vergleichen) ----------
 
@@ -1084,8 +1154,7 @@ function csvColumns() {
   return columns;
 }
 
-async function exportCsv() {
-  const entries = await getFilteredEntries();
+async function exportCsv(entries) {
   if (!entries.length) {
     alert("Keine Checklisten für die Tabelle vorhanden.");
     return;
@@ -1102,7 +1171,9 @@ async function exportCsv() {
   downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `checklisten-uebersicht-${dateStamp()}.csv`);
 }
 
-document.getElementById("csv-btn").addEventListener("click", exportCsv);
+document.getElementById("csv-btn").addEventListener("click", async () => {
+  exportCsv(await getFilteredEntries());
+});
 
 // ---------- Druckausgabe (eine Seite pro Eintrag, Fotos ab Folgeseite) ----------
 
@@ -1241,7 +1312,15 @@ async function getFilteredEntries() {
 async function refreshList() {
   const list = document.getElementById("entry-list");
   list.innerHTML = "";
-  const filtered = await getFilteredEntries();
+
+  const alle = await dbGetAll();
+  stationsCache = alle
+    .filter((e) => e.type === "station")
+    .map((e) => ({ id: e.id, title: e.title || "(ohne Namen)" }))
+    .sort((a, b) => a.title.localeCompare(b.title, "de"));
+
+  alle.sort((a, b) => b.updatedAt - a.updatedAt);
+  const filtered = currentFilter === "all" ? alle : alle.filter((e) => e.type === currentFilter);
 
   if (!filtered.length) {
     const hint = document.createElement("li");
@@ -1254,6 +1333,16 @@ async function refreshList() {
   for (const entry of filtered) {
     const li = document.createElement("li");
     li.className = "entry-card";
+
+    if (auswahlModus) {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.className = "auswahl-box";
+      box.checked = ausgewaehlteIds.has(entry.id);
+      li.appendChild(box);
+      li.classList.add("auswaehlbar");
+      if (box.checked) li.classList.add("ausgewaehlt");
+    }
 
     const info = document.createElement("div");
     info.className = "entry-info";
@@ -1276,10 +1365,71 @@ async function refreshList() {
     badge.textContent = SCHEMAS[entry.type].label;
     li.appendChild(badge);
 
-    li.addEventListener("click", () => openDetail(entry));
+    li.addEventListener("click", () => {
+      if (!auswahlModus) {
+        openDetail(entry);
+        return;
+      }
+      if (ausgewaehlteIds.has(entry.id)) {
+        ausgewaehlteIds.delete(entry.id);
+      } else {
+        ausgewaehlteIds.add(entry.id);
+      }
+      li.classList.toggle("ausgewaehlt");
+      li.querySelector(".auswahl-box").checked = ausgewaehlteIds.has(entry.id);
+      updateSelectionBar();
+    });
     list.appendChild(li);
   }
 }
+
+// ---------- Freie Auswahl einzelner Einträge ----------
+
+function updateSelectionBar() {
+  const anzahl = ausgewaehlteIds.size;
+  document.getElementById("selection-count").textContent =
+    anzahl === 1 ? "1 Eintrag ausgewählt" : `${anzahl} Einträge ausgewählt`;
+}
+
+function setAuswahlModus(an) {
+  auswahlModus = an;
+  if (!an) ausgewaehlteIds.clear();
+
+  document.getElementById("selection-bar").hidden = !an;
+  document.getElementById("select-btn").textContent = an ? "✕ Auswahl beenden" : "☑️ Einzelne auswählen";
+  updateSelectionBar();
+  refreshList();
+}
+
+document.getElementById("select-btn").addEventListener("click", () => setAuswahlModus(!auswahlModus));
+
+// Bewusst über alle Einträge, nicht über den Filter: eine getroffene Auswahl
+// soll nicht verschwinden, nur weil die Ansicht danach umgestellt wird.
+// Inzwischen gelöschte Einträge fallen dabei automatisch heraus.
+async function ausgewaehlteEintraege() {
+  const alle = await dbGetAll();
+  alle.sort((a, b) => b.updatedAt - a.updatedAt);
+  return alle.filter((e) => ausgewaehlteIds.has(e.id));
+}
+
+async function mitAuswahl(aktion) {
+  const entries = await ausgewaehlteEintraege();
+  if (!entries.length) {
+    alert("Bitte zuerst Einträge antippen, die ausgegeben werden sollen.");
+    return;
+  }
+  await aktion(entries);
+}
+
+document.getElementById("sel-print").addEventListener("click", () => mitAuswahl((e) => printEntries(e)));
+
+document.getElementById("sel-export").addEventListener("click", () =>
+  mitAuswahl((e) => exportEntriesAsJson(e, `auswahl-${dateStamp()}.json`))
+);
+
+document.getElementById("sel-report").addEventListener("click", () => mitAuswahl((e) => exportReport(e)));
+
+document.getElementById("sel-csv").addEventListener("click", () => mitAuswahl((e) => exportCsv(e)));
 
 document.getElementById("filter-bar").addEventListener("click", (e) => {
   const btn = e.target.closest(".filter-btn");
@@ -1460,7 +1610,7 @@ function fieldValueText(field, value) {
       .join(", ");
   }
   if (field.type === "stationlist") {
-    return value.map((s, i) => `${i + 1}. ${s}`).join("\n");
+    return value.map((s, i) => `${i + 1}. ${normalizeStation(s).name}`).join("\n");
   }
   if (field.type === "geo") {
     return standortText(value);
@@ -1539,6 +1689,16 @@ function openDetail(entry) {
     content.appendChild(photoSection);
   }
 
+  if (entry.type === "route") {
+    const verknuepft = (entry.values.stationen || []).map(normalizeStation).filter((s) => s.id).length;
+    const hinweis = document.createElement("p");
+    hinweis.className = "route-hinweis";
+    hinweis.textContent = verknuepft
+      ? `${verknuepft} verknüpfte Station(en) gehen bei PDF und Export mit.`
+      : "Keine Station verknüpft. Über Bearbeiten lassen sich erfasste Stationen auswählen, dann gehen sie bei PDF und Export mit.";
+    content.appendChild(hinweis);
+  }
+
   showView("detail");
 }
 
@@ -1547,13 +1707,30 @@ document.getElementById("detail-back-btn").addEventListener("click", () => {
   refreshList();
 });
 
-document.getElementById("detail-print-btn").addEventListener("click", () => {
-  printEntries([currentEntry]);
+// Eine Route ist erst mit ihren Stationen vollständig, deshalb gehen sie bei
+// Ausgabe und Export mit. Reihenfolge: Route zuerst, dann die Stationen wie eingetragen.
+async function entryMitStationen(entry) {
+  if (entry.type !== "route") return [entry];
+
+  const verknuepft = (entry.values.stationen || []).map(normalizeStation).filter((s) => s.id);
+  if (!verknuepft.length) return [entry];
+
+  const alle = await dbGetAll();
+  const stationen = verknuepft
+    .map((s) => alle.find((e) => e.id === s.id))
+    .filter(Boolean);
+
+  return [entry, ...stationen];
+}
+
+document.getElementById("detail-print-btn").addEventListener("click", async () => {
+  printEntries(await entryMitStationen(currentEntry));
 });
 
-document.getElementById("detail-export-btn").addEventListener("click", () => {
-  const name = `checkliste-${slug(currentEntry.title)}-${dateStamp()}.json`;
-  exportEntriesAsJson([currentEntry], name);
+document.getElementById("detail-export-btn").addEventListener("click", async () => {
+  const eintraege = await entryMitStationen(currentEntry);
+  const praefix = currentEntry.type === "route" ? "route" : "checkliste";
+  exportEntriesAsJson(eintraege, `${praefix}-${slug(currentEntry.title)}-${dateStamp()}.json`);
 });
 
 document.getElementById("edit-btn").addEventListener("click", () => {
@@ -1569,9 +1746,27 @@ document.getElementById("delete-btn").addEventListener("click", async () => {
 
 // ---------- Init ----------
 
+// Technische Speicherfehler in eine Meldung übersetzen, mit der man etwas anfangen kann
+function speicherFehlerText(err) {
+  if (location.protocol === "file:") {
+    return (
+      "Die App wurde als Datei geöffnet. In diesem Fall erlaubt der Browser keinen " +
+      "lokalen Speicher, deshalb lassen sich keine Checklisten anlegen.\n\n" +
+      "Bitte über die Adresse der App öffnen, also https://... oder http://localhost:..."
+    );
+  }
+
+  return (
+    "Der lokale Speicher steht nicht zur Verfügung.\n\n" +
+    "Mögliche Ursachen: ein privates Fenster, blockierte Website-Daten in den " +
+    "Browser-Einstellungen, oder zu wenig freier Speicherplatz.\n\n" +
+    `Technische Meldung: ${err.message}`
+  );
+}
+
 refreshList()
   .then(updateDraftBanner)
   .catch((err) => {
-    alert(`Die Checklisten konnten nicht geladen werden.\n\n${err.message}`);
+    alert(`Die Checklisten konnten nicht geladen werden.\n\n${speicherFehlerText(err)}`);
   });
 
