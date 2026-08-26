@@ -1355,14 +1355,13 @@ async function refreshList() {
     const li = document.createElement("li");
     li.className = "entry-card";
 
+    li.dataset.entryId = entry.id;
+
     if (auswahlModus) {
-      const box = document.createElement("input");
-      box.type = "checkbox";
-      box.className = "auswahl-box";
-      box.checked = ausgewaehlteIds.has(entry.id);
-      li.appendChild(box);
+      const marker = document.createElement("span");
+      marker.className = "auswahl-marker";
+      li.appendChild(marker);
       li.classList.add("auswaehlbar");
-      if (box.checked) li.classList.add("ausgewaehlt");
     }
 
     const info = document.createElement("div");
@@ -1396,20 +1395,37 @@ async function refreshList() {
       } else {
         ausgewaehlteIds.add(entry.id);
       }
-      li.classList.toggle("ausgewaehlt");
-      li.querySelector(".auswahl-box").checked = ausgewaehlteIds.has(entry.id);
+      updateAuswahlMarker();
       updateSelectionBar();
     });
     list.appendChild(li);
   }
+
+  if (auswahlModus) updateAuswahlMarker();
 }
 
 // ---------- Freie Auswahl einzelner Einträge ----------
 
+// Nummern neu vergeben, damit nach dem Abwählen keine Lücken stehen bleiben
+function updateAuswahlMarker() {
+  const reihenfolge = [...ausgewaehlteIds];
+
+  for (const li of document.querySelectorAll("#entry-list .entry-card")) {
+    const marker = li.querySelector(".auswahl-marker");
+    if (!marker) continue;
+
+    const position = reihenfolge.indexOf(li.dataset.entryId);
+    marker.textContent = position >= 0 ? String(position + 1) : "";
+    li.classList.toggle("ausgewaehlt", position >= 0);
+  }
+}
+
 function updateSelectionBar() {
   const anzahl = ausgewaehlteIds.size;
   document.getElementById("selection-count").textContent =
-    anzahl === 1 ? "1 Eintrag ausgewählt" : `${anzahl} Einträge ausgewählt`;
+    anzahl === 0
+      ? "Stationen in der gewünschten Reihenfolge antippen"
+      : `${anzahl} ausgewählt, Ausgabe in dieser Reihenfolge`;
 }
 
 function setAuswahlModus(an) {
@@ -1427,9 +1443,13 @@ document.getElementById("select-btn").addEventListener("click", () => setAuswahl
 // Bewusst über alle Einträge, nicht über den Filter: eine getroffene Auswahl
 // soll nicht verschwinden, nur weil die Ansicht danach umgestellt wird.
 // Inzwischen gelöschte Einträge fallen dabei automatisch heraus.
+// Reihenfolge des Antippens, nicht die Listensortierung: beim Zusammenstellen
+// einer Route ist die Abfolge der Stationen die eigentliche Information.
+// Ein Set behält die Einfügereihenfolge, abgewählte Einträge rutschen beim
+// erneuten Antippen deshalb ans Ende.
 async function ausgewaehlteEintraege() {
-  const alle = await allEntriesSorted();
-  return alle.filter((e) => ausgewaehlteIds.has(e.id));
+  const nachId = new Map((await dbGetAll()).map((e) => [e.id, e]));
+  return [...ausgewaehlteIds].map((id) => nachId.get(id)).filter(Boolean);
 }
 
 async function mitAuswahl(aktion) {

@@ -548,11 +548,24 @@ fieldset {
   outline: 3px solid #2f5d3a;
 }
 
-.entry-card .auswahl-box {
-  width: 1.4rem;
-  height: 1.4rem;
+.entry-card .auswahl-marker {
+  width: 1.9rem;
+  height: 1.9rem;
   flex-shrink: 0;
+  border: 2px solid #ccd0d5;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: #fff;
   pointer-events: none;
+}
+
+.entry-card.ausgewaehlt .auswahl-marker {
+  background: #2f5d3a;
+  border-color: #2f5d3a;
 }
 
 .sort-row {
