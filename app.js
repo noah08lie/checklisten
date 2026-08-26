@@ -395,6 +395,8 @@ async function draftDelete() {
 let currentEntry = null;
 let currentPhotos = [];
 let currentFilter = "all";
+// Sortierung gilt für die Liste und für jede Ausgabe, damit beides übereinstimmt
+let currentSort = "name";
 // Erfasste Stationen zur Auswahl in der Routenbewertung, aktuell gehalten von refreshList
 let stationsCache = [];
 // Freie Auswahl einzelner Einträge für Ausgabe und Export
@@ -932,7 +934,8 @@ async function importFile(file) {
 }
 
 document.getElementById("export-btn").addEventListener("click", async () => {
-  exportEntriesAsJson(await dbGetAll(), `checklisten-export-${dateStamp()}.json`);
+  // Bewusst alle Einträge, unabhängig vom Filter, aber in der eingestellten Sortierung
+  exportEntriesAsJson(await allEntriesSorted(), `checklisten-export-${dateStamp()}.json`);
 });
 
 document.getElementById("import-btn").addEventListener("click", () => {
@@ -1303,9 +1306,28 @@ document.getElementById("print-btn").addEventListener("click", async () => {
 
 // ---------- Entry list (home) ----------
 
+function sortEntries(entries) {
+  const sortiert = [...entries];
+
+  if (currentSort === "name") {
+    sortiert.sort((a, b) => (a.title || "").localeCompare(b.title || "", "de", { numeric: true }));
+  } else if (currentSort === "datum") {
+    // Einträge ohne Datum ans Ende, damit sie die Chronologie nicht anführen
+    const datum = (e) => e.values.datum || "9999-99-99";
+    sortiert.sort((a, b) => datum(a).localeCompare(datum(b)));
+  } else {
+    sortiert.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  return sortiert;
+}
+
+async function allEntriesSorted() {
+  return sortEntries(await dbGetAll());
+}
+
 async function getFilteredEntries() {
-  const entries = await dbGetAll();
-  entries.sort((a, b) => b.updatedAt - a.updatedAt);
+  const entries = await allEntriesSorted();
   return currentFilter === "all" ? entries : entries.filter((e) => e.type === currentFilter);
 }
 
@@ -1313,13 +1335,12 @@ async function refreshList() {
   const list = document.getElementById("entry-list");
   list.innerHTML = "";
 
-  const alle = await dbGetAll();
+  const alle = await allEntriesSorted();
   stationsCache = alle
     .filter((e) => e.type === "station")
     .map((e) => ({ id: e.id, title: e.title || "(ohne Namen)" }))
     .sort((a, b) => a.title.localeCompare(b.title, "de"));
 
-  alle.sort((a, b) => b.updatedAt - a.updatedAt);
   const filtered = currentFilter === "all" ? alle : alle.filter((e) => e.type === currentFilter);
 
   if (!filtered.length) {
@@ -1407,8 +1428,7 @@ document.getElementById("select-btn").addEventListener("click", () => setAuswahl
 // soll nicht verschwinden, nur weil die Ansicht danach umgestellt wird.
 // Inzwischen gelöschte Einträge fallen dabei automatisch heraus.
 async function ausgewaehlteEintraege() {
-  const alle = await dbGetAll();
-  alle.sort((a, b) => b.updatedAt - a.updatedAt);
+  const alle = await allEntriesSorted();
   return alle.filter((e) => ausgewaehlteIds.has(e.id));
 }
 
@@ -1430,6 +1450,11 @@ document.getElementById("sel-export").addEventListener("click", () =>
 document.getElementById("sel-report").addEventListener("click", () => mitAuswahl((e) => exportReport(e)));
 
 document.getElementById("sel-csv").addEventListener("click", () => mitAuswahl((e) => exportCsv(e)));
+
+document.getElementById("sort-select").addEventListener("change", (e) => {
+  currentSort = e.target.value;
+  refreshList();
+});
 
 document.getElementById("filter-bar").addEventListener("click", (e) => {
   const btn = e.target.closest(".filter-btn");

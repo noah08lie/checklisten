@@ -1,4 +1,4 @@
-const CACHE_NAME = "checklisten-v15";
+const CACHE_NAME = "checklisten-v16";
 const APP_SHELL = [
   "./",
   "./index.html",

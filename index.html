@@ -8,7 +8,7 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#2f5d3a">
-  <link rel="stylesheet" href="style.css?v=15">
+  <link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
   <div id="app">
@@ -33,6 +33,15 @@
         <button data-filter="station" class="filter-btn">Stationen</button>
         <button data-filter="route" class="filter-btn">Routen</button>
       </div>
+      <div class="sort-row">
+        <label for="sort-select">Sortierung</label>
+        <select id="sort-select">
+          <option value="name">Name (A-Z)</option>
+          <option value="datum">Datum der Begehung</option>
+          <option value="bearbeitet">Zuletzt bearbeitet</option>
+        </select>
+      </div>
+
       <div class="sync-actions">
         <button id="export-btn">⬇️ Exportieren</button>
         <input type="file" id="import-input" accept="application/json" hidden>
@@ -83,6 +92,6 @@
 
   <div id="print-view"></div>
 
-  <script src="app.js?v=15"></script>
+  <script src="app.js?v=16"></script>
 </body>
 </html>
